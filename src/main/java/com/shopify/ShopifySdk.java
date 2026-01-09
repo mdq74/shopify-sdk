@@ -937,12 +937,12 @@ public class ShopifySdk {
 				if (result != null && result.containsKey("userErrors")) {
 					List<Map<String, Object>> userErrors = (List<Map<String, Object>>) result.get("userErrors");
 					if (userErrors != null && !userErrors.isEmpty()) {
-						LOGGER.error("Error updating inventory: " + userErrors);
+						throw new RuntimeException("Error updating inventory: " + userErrors);
 					}
 				}
 			}
 		} else if (responseMap != null && responseMap.containsKey("errors")) {
-			LOGGER.error("GraphQL Errors: " + responseMap.get("errors"));
+			throw new RuntimeException("GraphQL Errors: " + responseMap.get("errors"));
 		}
 
 		// Return dummy object as response structure is different and return value is
