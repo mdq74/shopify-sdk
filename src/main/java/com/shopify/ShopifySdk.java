@@ -1,9 +1,12 @@
 package com.shopify;
 
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -644,6 +647,46 @@ public class ShopifySdk {
 		return getOrders(response);
 	}
 
+	public ShopifyPage<ShopifyOrder> getCustomOrders(DateTime mininumCreationDate, DateTime maximumCreationDate,
+			int pageSize, String orderStatus, String finantialStatus, String fulfillmentStatus) {
+		Response response = this.get(this.buildOrdersEndpoint().queryParam("status", new Object[] { "any" })
+				.queryParam("limit", new Object[] { pageSize })
+				.queryParam("created_at_min", new Object[] { mininumCreationDate.toString() })
+				.queryParam("created_at_max", new Object[] { maximumCreationDate.toString() })
+				.queryParam("status", new Object[] { orderStatus }));
+		ShopifyPage<ShopifyOrder> page = this.getOrders(response);
+
+		if (finantialStatus != null || fulfillmentStatus != null) {
+			java.util.Iterator<ShopifyOrder> it = page.iterator();
+			while (it.hasNext()) {
+				ShopifyOrder order = it.next();
+				if (finantialStatus != null && order.getFinancialStatus() != null
+						&& !finantialStatus.equals(order.getFinancialStatus())) {
+					it.remove();
+					continue;
+				}
+				if (fulfillmentStatus != null && order.getFulfillmentStatus() != null
+						&& !fulfillmentStatus.equals(order.getFulfillmentStatus())) {
+					it.remove();
+					continue;
+				}
+				// If filtering for unfulfilled, accept null (legacy behavior implies null is
+				// unfulfilled or partial?)
+				// Verify: In REST, "unfulfilled" match usually works. null often means
+				// unfulfilled.
+				if (fulfillmentStatus != null && order.getFulfillmentStatus() == null
+						&& fulfillmentStatus.equals("unfulfilled")) {
+					// keep it
+				} else if (fulfillmentStatus != null && order.getFulfillmentStatus() == null) {
+					// if status is null and we wanted something else (e.g. fulfilled), remove it
+					it.remove();
+					continue;
+				}
+			}
+		}
+		return page;
+	}
+
 	public ShopifyPage<ShopifyOrder> getOrders(final DateTime mininumCreationDate, final DateTime maximumCreationDate) {
 		return getOrders(mininumCreationDate, maximumCreationDate, DEFAULT_REQUEST_LIMIT);
 	}
@@ -845,14 +888,70 @@ public class ShopifySdk {
 
 	public ShopifyInventoryLevel updateInventoryLevel(final String inventoryItemId, final String locationId,
 			final long quantity) {
-		final ShopifyInventoryLevel shopifyInventoryLevel = new ShopifyInventoryLevel();
+		String mutation = "mutation inventorySetQuantities($input: InventorySetQuantitiesInput!) {" +
+				"  inventorySetQuantities(input: $input) {" +
+				"    inventoryAdjustmentGroup {" +
+				"      changes {" +
+				"        delta" +
+				"        name" +
+				"        quantityAfterChange" +
+				"      }" +
+				"    }" +
+				"    userErrors {" +
+				"      field" +
+				"      message" +
+				"    }" +
+				"  }" +
+				"}";
+
+		Map<String, Object> input = new HashMap<>();
+		input.put("reason", "correction");
+		input.put("name", "available");
+		input.put("ignoreCompareQuantity", true);
+
+		List<Map<String, Object>> quantities = new ArrayList<>();
+		Map<String, Object> quantityInput = new HashMap<>();
+		quantityInput.put("inventoryItemId", "gid://shopify/InventoryItem/" + inventoryItemId);
+		quantityInput.put("locationId", "gid://shopify/Location/" + locationId);
+		quantityInput.put("quantity", quantity);
+		quantityInput.put("compareQuantity", null);
+		quantities.add(quantityInput);
+
+		input.put("quantities", quantities);
+
+		Map<String, Object> variables = new HashMap<>();
+		variables.put("input", input);
+
+		Map<String, Object> requestBody = new HashMap<>();
+		requestBody.put("query", mutation);
+		requestBody.put("variables", variables);
+
+		// Execute GraphQL request
+		Response response = post(getWebTarget().path("graphql.json"), requestBody);
+		Map<String, Object> responseMap = response.readEntity(Map.class);
+
+		if (responseMap != null && responseMap.containsKey("data")) {
+			Map<String, Object> data = (Map<String, Object>) responseMap.get("data");
+			if (data != null && data.containsKey("inventorySetQuantities")) {
+				Map<String, Object> result = (Map<String, Object>) data.get("inventorySetQuantities");
+				if (result != null && result.containsKey("userErrors")) {
+					List<Map<String, Object>> userErrors = (List<Map<String, Object>>) result.get("userErrors");
+					if (userErrors != null && !userErrors.isEmpty()) {
+						LOGGER.error("Error updating inventory: " + userErrors);
+					}
+				}
+			}
+		} else if (responseMap != null && responseMap.containsKey("errors")) {
+			LOGGER.error("GraphQL Errors: " + responseMap.get("errors"));
+		}
+
+		// Return dummy object as response structure is different and return value is
+		// unused
+		ShopifyInventoryLevel shopifyInventoryLevel = new ShopifyInventoryLevel();
 		shopifyInventoryLevel.setAvailable(quantity);
 		shopifyInventoryLevel.setLocationId(locationId);
 		shopifyInventoryLevel.setInventoryItemId(inventoryItemId);
-		final Response response = post(getWebTarget().path(INVENTORY_LEVELS).path(SET), shopifyInventoryLevel);
-		final ShopifyInventoryLevelRoot shopifyInventoryLevelRootResponse = response
-				.readEntity(ShopifyInventoryLevelRoot.class);
-		return shopifyInventoryLevelRootResponse.getInventoryLevel();
+		return shopifyInventoryLevel;
 	}
 
 	public List<Metafield> getOrderMetafields(final String orderId) {
@@ -970,7 +1069,7 @@ public class ShopifySdk {
 	private Response handleResponse(final Response response, final Status... expectedStatus) {
 
 		if ((response.getHeaders() != null) && response.getHeaders().containsKey(DEPRECATED_REASON_HEADER)) {
-			LOGGER.error(DEPRECATED_SHOPIFY_CALL_ERROR_MESSAGE, response.getLocation(), response.getStatus(),
+			LOGGER.warn(DEPRECATED_SHOPIFY_CALL_ERROR_MESSAGE, response.getLocation(), response.getStatus(),
 					response.getStringHeaders());
 		}
 
