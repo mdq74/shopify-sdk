@@ -456,6 +456,40 @@ public class ShopifySdk {
 		return mapPagedResponse(shopifyProductsRoot.getProducts(), response);
 	}
 
+	public ShopifyPage<ShopifyProduct> getProductsByStatus(final int pageSize, final String status) {
+		return this.getProductsByStatus(null, pageSize, status);
+	}
+
+	public ShopifyPage<ShopifyProduct> getProductsByStatus(final String pageInfo, final int pageSize,
+			final String status) {
+		WebTarget target = getWebTarget().path(PRODUCTS).queryParam(LIMIT_QUERY_PARAMETER, pageSize)
+				.queryParam(PAGE_INFO_QUERY_PARAMETER, pageInfo);
+		if (pageInfo == null) {
+			target = target.queryParam(STATUS_QUERY_PARAMETER, status);
+		}
+		final Response response = get(target);
+		final ShopifyProductsRoot shopifyProductsRoot = response.readEntity(ShopifyProductsRoot.class);
+		return mapPagedResponse(shopifyProductsRoot.getProducts(), response);
+	}
+
+	public ShopifyProducts getProductsByStatus(final String status) {
+		final List<ShopifyProduct> shopifyProducts = new LinkedList<>();
+
+		ShopifyPage<ShopifyProduct> shopifyProductsPage = getProductsByStatus(DEFAULT_REQUEST_LIMIT, status);
+		LOGGER.info("Retrieved {} products from first page", shopifyProductsPage.size());
+		shopifyProducts.addAll(shopifyProductsPage);
+		while (shopifyProductsPage.getNextPageInfo() != null) {
+			shopifyProductsPage = getProductsByStatus(shopifyProductsPage.getNextPageInfo(), DEFAULT_REQUEST_LIMIT,
+					status);
+			LOGGER.info("Retrieved {} products from page {}", shopifyProductsPage.size(),
+					shopifyProductsPage.getNextPageInfo());
+			shopifyProducts.addAll(shopifyProductsPage);
+		}
+		return new ShopifyProducts(shopifyProducts);
+	}
+
+
+
 	public ShopifyProducts getProducts() {
 		final List<ShopifyProduct> shopifyProducts = new LinkedList<>();
 
